@@ -268,6 +268,10 @@ pub enum CommandOutput {
         matching_references: Vec<ReferenceOutput>,
     },
     Show(ReferenceOutput),
+    Where {
+        citation_key: String,
+        source_pdf_path: String,
+    },
     Open {
         citation_key: String,
         source_pdf_path: PathBuf,
@@ -381,6 +385,9 @@ impl HumanRenderable for CommandOutput {
                 }
             }
             Self::Show(r) => show(w, r)?,
+            Self::Where {
+                source_pdf_path, ..
+            } => writeln!(w, "{source_pdf_path}")?,
             Self::Open { .. } => (),
             Self::Attach { citation_key, .. } => {
                 writeln!(w, "Attached source PDF to {citation_key}")?

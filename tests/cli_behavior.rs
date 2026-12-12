@@ -184,8 +184,8 @@ fn core_subcommand_help_explains_options_and_safety_semantics() {
 fn every_documented_command_exposes_scoped_help() {
     let temp = tempfile::tempdir().unwrap();
     for command in [
-        "add", "attach", "list", "search", "show", "open", "edit", "rename", "remove", "clean",
-        "import", "export", "doctor",
+        "add", "attach", "list", "search", "show", "where", "open", "edit", "rename", "remove",
+        "clean", "import", "export", "doctor",
     ] {
         support::command(temp.path())
             .args([command, "--help"])
