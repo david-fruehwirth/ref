@@ -1,3 +1,4 @@
+use crate::custom::{self, Fields, Properties, Scalar};
 use crate::model::{CitationKey, Reference};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,7 @@ fn default_pdf_directories() -> Vec<PathBuf> {
 pub struct StoredReference {
     pub key: CitationKey,
     pub metadata: Reference,
+    pub custom: Properties,
     pub path: PathBuf,
     pub has_pdf: bool,
     pub pdf_filename: Option<String>,
@@ -113,6 +115,40 @@ impl Repository {
             &fs::read_to_string(&path).with_context(|| format!("missing {}", path.display()))?,
         )
         .with_context(|| format!("invalid {}", path.display()))
+    }
+
+    /// Definitions are deliberately independent of loading stored values.
+    pub fn custom_fields(&self) -> Result<Fields> {
+        let path = self.root.join("config.yaml");
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("missing {}", path.display()))?;
+        // Mapping deserialization rejects duplicates before collecting a sorted map.
+        let mut config: serde_yaml::Value =
+            serde_yaml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        let mapping = config
+            .as_mapping_mut()
+            .with_context(|| format!("expected a map in {}", path.display()))?;
+        custom::fields(mapping.remove("custom_fields"))
+            .with_context(|| format!("invalid {}", path.display()))
+    }
+
+    pub fn set_custom(
+        &self,
+        key: &CitationKey,
+        property: &str,
+        input: &str,
+        lenient: bool,
+    ) -> Result<Scalar> {
+        let value = custom::parse_input(&self.custom_fields()?, property, input, lenient)?;
+        self.update_metadata(key, |map, mut stored| {
+            if stored.get(property) == Some(&value) {
+                return Ok(false);
+            }
+            stored.insert(property.to_owned(), value.clone());
+            map.insert("custom".into(), serde_yaml::to_value(stored)?);
+            Ok(true)
+        })?;
+        Ok(value)
     }
 
     pub fn pdf_directories(&self) -> Result<Vec<PathBuf>> {
@@ -259,7 +295,7 @@ impl Repository {
                 }
             }
         }
-        if let Err(error) = self.write_stored_metadata(&reference) {
+        if let Err(error) = self.write_pdf_metadata(&reference) {
             let _ = fs::remove_file(&destination);
             return Err(error);
         }
@@ -286,7 +322,13 @@ impl Repository {
         let yaml = path.join("ref.yaml");
         let contents = fs::read_to_string(&yaml)
             .with_context(|| format!("failed to read {}", yaml.display()))?;
-        let (metadata, added_at, pdf_filename, pdf_sha256) = parse_reference_yaml(&contents)
+        let ParsedReferenceYaml {
+            metadata,
+            added_at,
+            pdf_filename,
+            pdf_sha256,
+            custom,
+        } = parse_reference_yaml(&contents)
             .with_context(|| format!("failed to parse {}", yaml.display()))?;
         metadata
             .validate()
@@ -310,6 +352,7 @@ impl Repository {
         Ok(StoredReference {
             key: key.clone(),
             metadata,
+            custom,
             has_pdf,
             pdf_filename,
             pdf_sha256,
@@ -450,7 +493,7 @@ impl Repository {
             }
             reference.pdf_filename = Some(format!("{new}.pdf"));
             reference.pdf_path = Some(to.clone());
-            if let Err(error) = self.write_stored_metadata(&reference) {
+            if let Err(error) = self.write_pdf_metadata(&reference) {
                 let _ = fs::rename(to, from);
                 let _ = fs::rename(self.reference_path(new), self.reference_path(old));
                 return Err(error);
@@ -508,8 +551,7 @@ impl Repository {
                 );
             }
             let text = fs::read_to_string(entry.path().join("ref.yaml"))?;
-            let (_, _, filename, _) = parse_reference_yaml(&text)?;
-            if filename.is_some() {
+            if parse_reference_yaml(&text)?.pdf_filename.is_some() {
                 bail!(
                     "reference `{key}` has both legacy PDF storage and pdf_filename; resolve this conflict manually"
                 );
@@ -530,10 +572,17 @@ impl Repository {
             })?;
             let yaml = self.reference_path(&change.key).join("ref.yaml");
             let text = fs::read_to_string(&yaml)?;
-            let (metadata, added_at, _, existing_hash) = parse_reference_yaml(&text)?;
+            let ParsedReferenceYaml {
+                metadata,
+                added_at,
+                custom,
+                pdf_sha256: existing_hash,
+                ..
+            } = parse_reference_yaml(&text)?;
             let stored = StoredReference {
                 key: change.key.clone(),
                 metadata,
+                custom,
                 path: self.reference_path(&change.key),
                 has_pdf: true,
                 pdf_filename: Some(format!("{}.pdf", change.key)),
@@ -546,7 +595,7 @@ impl Repository {
                 pdf_is_managed: true,
                 added_at,
             };
-            if let Err(error) = self.write_stored_metadata(&stored) {
+            if let Err(error) = self.write_pdf_metadata(&stored) {
                 let _ = fs::rename(&change.to, &change.from);
                 return Err(error).context(format!(
                     "failed to update metadata for `{}`; its PDF was restored",
@@ -557,26 +606,59 @@ impl Repository {
         Ok(changes)
     }
 
-    fn write_stored_metadata(&self, reference: &StoredReference) -> Result<()> {
-        let mut value = serde_yaml::to_value(&reference.metadata)?;
+    fn write_pdf_metadata(&self, reference: &StoredReference) -> Result<()> {
+        self.update_metadata(&reference.key, |map, _| {
+            if let Some(filename) = &reference.pdf_filename {
+                map.insert("pdf_filename".into(), filename.clone().into());
+            }
+            if let Some(hash) = &reference.pdf_sha256 {
+                map.insert("pdf_sha256".into(), hash.clone().into());
+            }
+            Ok(true)
+        })
+    }
+
+    /// Lock a stable file, since replacing ref.yaml also replaces its inode.
+    /// Always read after taking the lock, including for PDF metadata changes.
+    fn update_metadata(
+        &self,
+        key: &CitationKey,
+        update: impl FnOnce(&mut serde_yaml::Mapping, Properties) -> Result<bool>,
+    ) -> Result<()> {
+        let lock = fs::File::options()
+            .read(true)
+            .write(cfg!(windows))
+            .open(self.root.join("config.yaml"))?;
+        lock.lock()
+            .with_context(|| format!("cannot lock repository to update reference `{key}`, retry after other writes finish"))?;
+        let dir = self.reference_path(key);
+        if !dir.is_dir() {
+            bail!("reference `{key}` does not exist");
+        }
+        let path = dir.join("ref.yaml");
+        let mut value: serde_yaml::Value = serde_yaml::from_str(
+            &fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?,
+        )
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+        // Validate the document, then edit the original map so optional fields
+        // and alternate representations (e.g. a numeric date) survive intact.
+        let stored = parse_reference_value(value.clone())
+            .with_context(|| format!("failed to parse {}", path.display()))?;
+        stored
+            .metadata
+            .validate()
+            .with_context(|| format!("invalid metadata in {}", path.display()))?;
         let map = value
             .as_mapping_mut()
-            .context("reference metadata did not serialize as a mapping")?;
-        if let Some(added) = &reference.added_at {
-            map.insert("added_at".into(), added.clone().into());
+            .context("expected reference metadata map")?;
+        if !update(map, stored.custom)? {
+            return Ok(());
         }
-        if let Some(filename) = &reference.pdf_filename {
-            map.insert("pdf_filename".into(), filename.clone().into());
-        }
-        if let Some(hash) = &reference.pdf_sha256 {
-            map.insert("pdf_sha256".into(), hash.clone().into());
-        }
-        let path = self.reference_path(&reference.key).join("ref.yaml");
-        let mut temporary = tempfile::NamedTempFile::new_in(self.reference_path(&reference.key))?;
-        use std::io::Write;
-        temporary.write_all(serde_yaml::to_string(&value)?.as_bytes())?;
-        temporary.persist(&path).map_err(|e| e.error)?;
-        Ok(())
+        replace_metadata(&path, |temporary| {
+            serde_yaml::to_writer(temporary, &value)?;
+            Ok(())
+        })
     }
 
     /// Refresh hashes for every reference with an available PDF. Returns updated
@@ -602,12 +684,23 @@ impl Repository {
                 updated.push(reference.key.clone());
                 if !dry_run {
                     reference.pdf_sha256 = Some(digest);
-                    self.write_stored_metadata(&reference)?;
+                    self.write_pdf_metadata(&reference)?;
                 }
             }
         }
         Ok((updated, skipped))
     }
+}
+
+fn replace_metadata(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(path.parent().context("missing metadata directory")?)?;
+    write(temporary.as_file_mut())?;
+    temporary
+        .persist(path)
+        .map_err(|e| e.error)
+        .with_context(|| format!("failed to update {}", path.display()))?;
+    Ok(())
 }
 
 pub fn sha256_file(path: &Path) -> Result<String> {
@@ -631,10 +724,20 @@ fn inspect_pdf(path: PathBuf) -> SourceProofStatus {
     }
 }
 
-type ParsedReferenceYaml = (Reference, Option<String>, Option<String>, Option<String>);
+pub(crate) struct ParsedReferenceYaml {
+    pub metadata: Reference,
+    pub custom: Properties,
+    pub added_at: Option<String>,
+    pub pdf_filename: Option<String>,
+    pub pdf_sha256: Option<String>,
+}
 
 pub(crate) fn parse_reference_yaml(contents: &str) -> Result<ParsedReferenceYaml> {
-    let mut value: serde_yaml::Value = serde_yaml::from_str(contents)?;
+    parse_reference_value(serde_yaml::from_str(contents)?)
+}
+
+fn parse_reference_value(mut value: serde_yaml::Value) -> Result<ParsedReferenceYaml> {
+    let custom = custom::properties(value.as_mapping_mut().and_then(|map| map.remove("custom")))?;
     let added_at = value
         .as_mapping_mut()
         .and_then(|mapping| mapping.remove(serde_yaml::Value::String("added_at".into())))
@@ -665,12 +768,13 @@ pub(crate) fn parse_reference_yaml(contents: &str) -> Result<ParsedReferenceYaml
             bail!("pdf_sha256 is present without pdf_filename");
         }
     }
-    Ok((
-        serde_yaml::from_value(value)?,
+    Ok(ParsedReferenceYaml {
+        metadata: serde_yaml::from_value(value)?,
+        custom,
         added_at,
         pdf_filename,
         pdf_sha256,
-    ))
+    })
 }
 
 fn validate_utc_timestamp(value: &str) -> Result<()> {
@@ -762,6 +866,24 @@ mod tests {
     fn discovery_fails() {
         let t = tempfile::tempdir().unwrap();
         assert!(Repository::discover(t.path()).is_err());
+    }
+
+    // Scenario: a failure midway through staging a custom property leaves the original intact.
+    // Requirement: REQ-129
+    #[test]
+    fn failed_metadata_write_discards_partial_output() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ref.yaml");
+        let original = "type: article\ntitle: Evidence\nauthors: []\ncustom: {score: 1}\n";
+        fs::write(&path, original).unwrap();
+        let result = replace_metadata(&path, |file| {
+            file.write_all(b"custom: {score: ")?;
+            bail!("simulated write failure")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     // Scenario: failed commit removes staging directory.

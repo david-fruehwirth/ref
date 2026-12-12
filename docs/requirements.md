@@ -649,3 +649,95 @@ plain results remain suitable for stdout redirection.
 Human reference-summary formatting and color shall not alter list or search JSON
 output, which shall continue to use the existing schema, fields, values, and
 versioned envelope without terminal control sequences.
+
+## Custom properties
+
+### REQ-121: Repository and identity
+
+`ref custom` shall discover the nearest repository, use exact validated citation
+keys and read the current files on every invocation, including manual edits.
+
+### REQ-122: Field declarations
+
+`.ref/config.yaml` may contain a `custom_fields` map. Each field shall require
+`type` (string, integer or boolean) and may specify a string `description` and a
+nonempty `enum` of distinct values matching that type. Integer fields alone may
+have inclusive `minimum` and `maximum` bounds. The minimum cannot exceed the
+maximum and all enum members shall meet the bounds. Unknown attributes, invalid
+types and inconsistent constraints shall prevent schema discovery and writes.
+Diagnostics shall identify the configuration file, field and reason. Duplicate
+YAML keys in configuration or metadata shall be detected before overwriting values.
+
+### REQ-123: Storage and names
+
+Properties shall be stored only under `custom` in a reference's `ref.yaml`.
+Declaration, storage and CLI keys shall match `[a-z][a-z0-9]*(?:-[a-z0-9]+)*`
+case-sensitively and exclude built-in field names, their hyphenated equivalents,
+`custom` and `citation-key`. The `cust-` prefix shall permanently belong to
+user-defined properties, including declared ones.
+
+### REQ-124: Declared writes
+
+`ref custom <KEY> <PROPERTY> <VALUE>` shall require a declaration, parse and
+validate the supplied argument before writing, and succeed silently in plain mode.
+Strings shall preserve whitespace and explicit empty arguments, subject to exact
+case-sensitive enum matching. Integers shall accept signed 64-bit decimal input
+and booleans shall accept only `true` or `false`. Undeclared fields shall prompt
+guidance to declare the field or use `--lenient`.
+
+### REQ-125: Lenient writes
+
+Only writes shall accept `--lenient`. This flag shall permit an undeclared key's
+argument to be stored as a string while retaining name validation and enforcing
+all constraints on declared fields.
+
+### REQ-126: Inspection
+
+`ref custom <KEY>` shall list stored properties in ascending key order as
+`key: value` lines, escaping multiline strings and displaying empty strings as
+`""`. Adding a property key shall print the actual stored value and one newline
+even if a declaration changed or was removed. Boolean text shall be lowercase.
+`ref custom --list-fields` shall list definitions by ascending key with types,
+descriptions and constraints. Empty maps shall produce no plain output.
+Missing references and missing properties shall fail.
+
+### REQ-127: Structured output and status
+
+`ref custom` shall use the standard JSON envelopes. Single reads and writes
+shall return `citation_key`, `property_key` and typed `value`. Reference-wide
+reads shall return `citation_key` and `custom`. Field discovery shall return
+`custom_fields` keyed by property. `ref show --json` shall include the typed
+`custom` object, defaulting to `{}`. Custom commands shall exit 0 on success,
+1 for data or lookup errors and 2 for usage errors. Failures shall use stderr
+and leave stdout empty.
+
+### REQ-128: Repository validation
+
+`ref doctor` shall report malformed maps and definitions, forbidden names,
+unsupported YAML types and values violating current definitions as errors
+without requiring `--strict`. Diagnostics shall identify the file, property,
+expected type or constraint and applicable citation key. Valid undeclared scalar
+values shall remain valid after a declaration is removed.
+
+### REQ-129: Safe updates
+
+A write shall validate the target property independently of unrelated declaration
+violations. It shall update only the selected reference's metadata atomically,
+preserve all other data and attachments, and avoid rewriting identical values.
+Concurrent updates shall both survive or one shall explicitly fail. Validation
+or write failures shall leave previous metadata intact.
+
+### REQ-130: Compatibility and isolation
+
+Missing maps shall behave as empty maps without migration. Unknown root metadata
+fields shall remain invalid. Metadata rewrites shall preserve custom values.
+Custom properties shall not affect citation keys, reference search, cleanup,
+BibLaTeX export or existing bibliography imports.
+
+### REQ-131: Documentation and schema
+
+The README and `ref custom --help` shall document scalar types, declarations,
+lenient writes, reads, statuses and the compatibility notice covering project
+semantics, future format changes, release notes and the permanent `cust-`
+reservation. `schema/ref.schema.json` shall describe the static map shape.
+Project-specific constraints shall be enforced at runtime.
