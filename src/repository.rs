@@ -197,13 +197,11 @@ impl Repository {
     }
 
     pub fn source_pdf_path(&self, key: &CitationKey) -> Result<PathBuf> {
-        match self.source_proof_status(key) {
-            SourceProofStatus::Present(path) => Ok(path),
-            SourceProofStatus::Missing => bail!("reference `{key}` has no PDF"),
-            SourceProofStatus::Invalid(reason) => {
-                bail!("reference `{key}` has no available PDF: {reason}")
-            }
-        }
+        let reference = self.load_reference(key)?;
+        reference
+            .pdf_path
+            .filter(|_| reference.has_pdf)
+            .with_context(|| format!("reference `{key}` has no available source PDF"))
     }
 
     pub fn attach(&self, key: &CitationKey, source: &Path) -> Result<()> {

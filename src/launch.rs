@@ -2,7 +2,10 @@
 
 use crate::{model::CitationKey, repository::Repository};
 use anyhow::{Context, Result, anyhow, bail};
-use std::{ffi::OsString, path::Path};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 pub trait FileOpener {
     fn open(&self, path: &Path) -> Result<()>;
@@ -17,15 +20,16 @@ pub trait Editor {
     fn edit(&self, command: &str, path: &Path) -> Result<bool>;
 }
 
-pub fn open_reference(repo: &Repository, key: &CitationKey, opener: &dyn FileOpener) -> Result<()> {
-    // Use the repository's shared resolution and source-proof policy rather
-    // than independently interpreting pdf_filename here.
-    let pdf = repo
-        .source_pdf_path(key)
-        .map_err(|_| anyhow!("reference `{key}` has no PDF"))?;
+pub fn open_reference(
+    repo: &Repository,
+    key: &CitationKey,
+    opener: &dyn FileOpener,
+) -> Result<PathBuf> {
+    let pdf = repo.source_pdf_path(key)?;
     opener
         .open(&pdf)
-        .with_context(|| format!("failed to open {}", pdf.display()))
+        .with_context(|| format!("failed to open {}", pdf.display()))?;
+    Ok(pdf)
 }
 
 pub fn edit_reference(
