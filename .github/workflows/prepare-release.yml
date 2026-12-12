@@ -1,0 +1,97 @@
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version component to increment
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Bump Cargo version
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          manifest = Path('Cargo.toml')
+          lockfile = Path('Cargo.lock')
+          manifest_text = manifest.read_text()
+          lock_text = lockfile.read_text()
+          package_version = r'(?m)(^\[package\]\nname = "ref"\nversion = ")([0-9]+\.[0-9]+\.[0-9]+)("$)'
+          lock_version = r'(?m)(^\[\[package\]\]\nname = "ref"\nversion = ")([0-9]+\.[0-9]+\.[0-9]+)("$)'
+          current = re.search(package_version, manifest_text)
+          locked = re.search(lock_version, lock_text)
+          if not current or not locked or current[2] != locked[2]:
+              raise SystemExit('Expected matching stable ref versions in Cargo.toml and Cargo.lock')
+
+          def components(version):
+              return tuple(map(int, version.split('.')))
+
+          tags = subprocess.check_output(['git', 'tag', '--list'], text=True).splitlines()
+          released = [components(tag[1:]) for tag in tags if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)]
+          version = list(max([components(current[2]), *released]))
+          index = {'major': 0, 'minor': 1, 'patch': 2}[os.environ['BUMP']]
+          version[index] += 1
+          version[index + 1:] = [0] * (2 - index)
+          new_version = '.'.join(map(str, version))
+
+          manifest.write_text(manifest_text[:current.start(2)] + new_version + manifest_text[current.end(2):])
+          lockfile.write_text(lock_text[:locked.start(2)] + new_version + lock_text[locked.end(2):])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'tag=v{new_version}', file=output)
+          PY
+
+          cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Commit and push version tag
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.toml Cargo.lock
+          git commit -m "Release ${TAG}"
+          git tag -a "$TAG" -m "Release ${TAG}"
+          git push --atomic --force-with-lease="${GITHUB_REF}:${GITHUB_SHA}" origin \
+            "HEAD:${GITHUB_REF}" "refs/tags/${TAG}"
+
+  release:
+    needs: version
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
