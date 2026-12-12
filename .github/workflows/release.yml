@@ -104,23 +104,6 @@ jobs:
             --verify-tag \
             --generate-notes
 
-      - name: Generate Changelog
-        shell: bash
-        env:
-          AUTOCHANGELOG_SECRET: ${{ secrets.AUTOCHANGELOG_SECRET }}
-          AUTOCHANGELOG_WEBHOOK_URL: ${{ secrets.AUTOCHANGELOG_WEBHOOK_URL }}
-        run: |
-          : "${RELEASE_TAG:?Missing release tag}"
-          VERSION="${RELEASE_TAG#v}"
-          BODY="$(jq -cn --arg version "$VERSION" '{version: $version}')"
-          SIGNATURE="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$AUTOCHANGELOG_SECRET" | awk '{print $NF}')"
-
-          curl --fail-with-body --silent --show-error \
-            -X POST "$AUTOCHANGELOG_WEBHOOK_URL" \
-            -H "Content-Type: application/json" \
-            -H "X-Webhook-Signature: $SIGNATURE" \
-            --data-binary "$BODY"
-
       - name: Checkout Homebrew tap
         uses: actions/checkout@v4
         with:
