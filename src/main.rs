@@ -111,6 +111,25 @@ enum Commands {
         /// Exact citation key to show
         key: String,
     },
+    /// Read or set custom properties, or list project field definitions
+    #[command(
+        long_about = "Read or set custom properties for an exact citation key. With only the citation key, list sorted key: value lines. A single property prints its raw value and one newline. Writes are silent. Use --json to preserve types.",
+        after_help = r#"Declare fields in .ref/config.yaml under custom_fields. Strings preserve whitespace and may be empty. Integers accept signed 64-bit decimal values. Booleans accept true or false. --lenient permits undeclared strings on writes only. Declared constraints always apply.
+
+Quote shell arguments and use -- before values starting with a hyphen.
+  ref custom --list-fields
+  ref custom Smith2024
+  ref custom Smith2024 included --json
+  ref custom Smith2024 review-status reviewed
+  ref custom Smith2024 cust-label 'batch one' --lenient
+  ref custom Smith2024 score -- -2
+
+Exit 0 on success, 1 for data or lookup errors and 2 for invalid usage.
+Errors go to stderr with empty stdout.
+
+Custom properties are project-defined. Future releases do not validate or guarantee compatibility with the meaning of your fields, their values, or scripts that depend on them. Changes to the supported custom-property format or validation rules may require updates to existing custom properties and will be described in release notes. The `cust-` prefix is permanently reserved for user-defined properties and will never be used for built-in fields."#
+    )]
+    Custom(CustomArgs),
     /// Print the path to an existing source PDF without opening it
     Where {
         /// Exact citation key
@@ -235,6 +254,23 @@ enum Commands {
         no_network: bool,
     },
 }
+#[derive(Args)]
+struct CustomArgs {
+    /// Exact citation key
+    #[arg(required_unless_present = "list_fields")]
+    cite_key: Option<String>,
+    /// Property to read or set
+    property_key: Option<String>,
+    /// Value to store
+    value: Option<String>,
+    /// Allow an undeclared property to be written as a string
+    #[arg(long, requires = "value")]
+    lenient: bool,
+    /// List declared fields, types, descriptions and constraints
+    #[arg(long, conflicts_with_all = ["cite_key", "property_key", "value", "lenient"])]
+    list_fields: bool,
+}
+
 #[derive(Args)]
 struct CleanArgs {
     /// Restrict scanning to files/directories below the current directory
@@ -480,6 +516,7 @@ fn command_name(c: &Commands) -> &'static str {
         Commands::Last { .. } => "last",
         Commands::Search(_) => "search",
         Commands::Show { .. } => "show",
+        Commands::Custom(_) => "custom",
         Commands::Where { .. } => "where",
         Commands::Open { .. } => "open",
         Commands::Attach { .. } => "attach",
@@ -522,11 +559,15 @@ fn execute(command: Commands, format: OutputFormat) -> Result<Execution> {
             Execution::success("last", CommandOutput::Last { references })
         }
         Commands::Search(a) => search(&repo()?, a)?,
+        Commands::Custom(args) => custom(&repo()?, args)?,
         Commands::Show { key } => {
             let r = repo()?.load_reference(&CitationKey::new(key)?)?;
             Execution::success(
                 "show",
-                CommandOutput::Show(ReferenceOutput::from_stored(&r)),
+                CommandOutput::Show {
+                    reference: ReferenceOutput::from_stored(&r),
+                    custom: r.custom,
+                },
             )
         }
         Commands::Where { key, relative, .. } => {
@@ -656,6 +697,42 @@ fn execute(command: Commands, format: OutputFormat) -> Result<Execution> {
         }
         Commands::Doctor { strict, no_network } => doctor_cmd(&repo()?, strict, no_network)?,
     })
+}
+
+fn custom(repo: &Repository, args: CustomArgs) -> Result<Execution> {
+    let output = if args.list_fields {
+        CommandOutput::CustomFields {
+            custom_fields: repo.custom_fields()?,
+        }
+    } else {
+        let key = CitationKey::new(args.cite_key.context("missing citation key")?)?;
+        if let Some(property_key) = args.property_key {
+            let value = match args.value.as_deref() {
+                Some(input) => repo.set_custom(&key, &property_key, input, args.lenient)?,
+                None => {
+                    r#ref::custom::validate_key(&property_key)?;
+                    repo.load_reference(&key)?
+                        .custom
+                        .remove(&property_key)
+                        .with_context(|| {
+                            format!("reference `{key}` has no custom property `{property_key}`")
+                        })?
+                }
+            };
+            CommandOutput::CustomValue {
+                citation_key: key.to_string(),
+                property_key,
+                value,
+                written: args.value.is_some(),
+            }
+        } else {
+            CommandOutput::CustomProperties {
+                citation_key: key.to_string(),
+                custom: repo.load_reference(&key)?.custom,
+            }
+        }
+    };
+    Ok(Execution::success("custom", output))
 }
 
 fn reference_output(repo: &Repository, key: &CitationKey) -> Result<ReferenceOutput> {
@@ -1385,6 +1462,7 @@ fn doctor_cmd(repo: &Repository, strict: bool, no_network: bool) -> Result<Execu
 fn doctor_code(d: &r#ref::doctor::DoctorDiagnostic) -> &'static str {
     use r#ref::doctor::DoctorDiagnostic::*;
     match d {
+        InvalidCustomFields { .. } => "invalid_custom_fields",
         InvalidCitationKey { .. } => "invalid_citation_key",
         MissingMetadata { .. } => "missing_metadata",
         InvalidMetadata { .. } => "invalid_metadata",

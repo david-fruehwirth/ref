@@ -6,7 +6,7 @@
 
 use crate::{
     metadata::Doi,
-    model::{CitationKey, Reference},
+    model::CitationKey,
     repository::{Repository, SourceProofStatus, sha256_file},
     url_check::{UrlChecker, UrlStatus},
 };
@@ -22,6 +22,7 @@ pub enum DiagnosticSeverity {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DoctorDiagnostic {
+    InvalidCustomFields { reason: String },
     InvalidCitationKey { name: String },
     MissingMetadata { key: String },
     InvalidMetadata { key: String, reason: String },
@@ -52,6 +53,7 @@ impl DoctorDiagnostic {
 
     pub fn message(&self) -> String {
         match self {
+            Self::InvalidCustomFields { reason } => reason.clone(),
             Self::InvalidCitationKey { name } => format!("{name}: invalid citation key"),
             Self::MissingMetadata { key } => format!("{key}: ref.yaml missing"),
             Self::InvalidMetadata { key, reason } => {
@@ -119,6 +121,14 @@ pub fn inspect_with_options(
     repo.validate_structure()?;
     let hashing = repo.pdf_hashing()?;
     let mut report = DoctorReport::default();
+    let fields = repo.custom_fields().unwrap_or_else(|error| {
+        report
+            .diagnostics
+            .push(DoctorDiagnostic::InvalidCustomFields {
+                reason: format!("{error:#}"),
+            });
+        Default::default()
+    });
     let mut dois: HashMap<String, Vec<CitationKey>> = HashMap::new();
     // Filesystem iteration order is unspecified. Sort before validation so both
     // structured diagnostics and human-readable doctor output are deterministic.
@@ -140,22 +150,6 @@ pub fn inspect_with_options(
             }
         };
 
-        match repo.source_proof_status(&key) {
-            SourceProofStatus::Present(_) => report.references_with_source_pdf += 1,
-            SourceProofStatus::Missing => {
-                report.references_without_source_pdf += 1;
-                report
-                    .diagnostics
-                    .push(DoctorDiagnostic::MissingSourcePdf { key: key.clone() });
-            }
-            SourceProofStatus::Invalid(reason) => {
-                report.diagnostics.push(DoctorDiagnostic::InvalidSourcePdf {
-                    key: key.clone(),
-                    reason,
-                })
-            }
-        }
-
         let yaml = entry.path().join("ref.yaml");
         if !yaml.is_file() {
             report.diagnostics.push(DoctorDiagnostic::MissingMetadata {
@@ -173,19 +167,46 @@ pub fn inspect_with_options(
                 continue;
             }
         };
-        let (metadata, _, _, stored_hash): (Reference, _, _, _) =
-            match crate::repository::parse_reference_yaml(&text) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    report.diagnostics.push(DoctorDiagnostic::InvalidMetadata {
-                        key: key.to_string(),
-                        reason: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-        if hashing && let SourceProofStatus::Present(path) = repo.source_proof_status(&key) {
-            match stored_hash {
+        let parsed = match crate::repository::parse_reference_yaml(&text) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                report.diagnostics.push(DoctorDiagnostic::InvalidMetadata {
+                    key: key.to_string(),
+                    reason: format!("{}: {error:#}", yaml.display()),
+                });
+                continue;
+            }
+        };
+        for (property, value) in &parsed.custom {
+            if let Some(field) = fields.get(property)
+                && let Err(error) = field.validate(value)
+            {
+                report.diagnostics.push(DoctorDiagnostic::InvalidMetadata {
+                    key: key.to_string(),
+                    reason: format!("{}: custom.{property}: {error}", yaml.display()),
+                });
+            }
+        }
+        let metadata = parsed.metadata;
+        let source = repo.source_proof_status(&key);
+        match &source {
+            SourceProofStatus::Present(_) => report.references_with_source_pdf += 1,
+            SourceProofStatus::Missing => {
+                report.references_without_source_pdf += 1;
+                report
+                    .diagnostics
+                    .push(DoctorDiagnostic::MissingSourcePdf { key: key.clone() });
+            }
+            SourceProofStatus::Invalid(reason) => {
+                report.diagnostics.push(DoctorDiagnostic::InvalidSourcePdf {
+                    key: key.clone(),
+                    reason: reason.clone(),
+                })
+            }
+        }
+
+        if hashing && let SourceProofStatus::Present(path) = source {
+            match parsed.pdf_sha256 {
                 Some(expected) => match sha256_file(&path) {
                     Ok(actual) if actual != expected => report
                         .diagnostics
@@ -261,7 +282,7 @@ fn url_status_message(status: &UrlStatus) -> String {
 mod url_tests {
     use super::*;
     use crate::{
-        model::{AccessDate, ReferenceType},
+        model::{AccessDate, Reference, ReferenceType},
         repository::Repository,
     };
     struct Fixed(UrlStatus);

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use r#ref::custom::{Fields, Properties, Scalar};
 use serde::Serialize;
 use std::{io::IsTerminal, io::Write, path::PathBuf};
 
@@ -156,6 +157,12 @@ fn classify_error(message: &str) -> (&'static str, Option<String>, Vec<String>) 
     if message.contains("--title is required") {
         return ("missing_required_metadata", None, vec!["title".into()]);
     }
+    if message.contains("has no custom property") {
+        return ("custom_property_not_found", None, vec![]);
+    }
+    if message.contains("failed to parse") && message.contains("ref.yaml") {
+        return ("invalid_metadata", None, vec![]);
+    }
     if message.contains("failed to parse") {
         return ("bibliography_parse_failed", None, vec![]);
     }
@@ -267,7 +274,25 @@ pub enum CommandOutput {
         matching_reference_count: usize,
         matching_references: Vec<ReferenceOutput>,
     },
-    Show(ReferenceOutput),
+    Show {
+        #[serde(flatten)]
+        reference: ReferenceOutput,
+        custom: Properties,
+    },
+    CustomFields {
+        custom_fields: Fields,
+    },
+    CustomProperties {
+        citation_key: String,
+        custom: Properties,
+    },
+    CustomValue {
+        citation_key: String,
+        property_key: String,
+        value: Scalar,
+        #[serde(skip)]
+        written: bool,
+    },
     Where {
         citation_key: String,
         source_pdf_path: String,
@@ -384,7 +409,40 @@ impl HumanRenderable for CommandOutput {
                     writeln!(w, "{}", reference.citation_key)?;
                 }
             }
-            Self::Show(r) => show(w, r)?,
+            Self::Show { reference, .. } => show(w, reference)?,
+            Self::CustomValue { value, written, .. } => {
+                if !written {
+                    writeln!(w, "{value}")?;
+                }
+            }
+            Self::CustomProperties { custom, .. } => {
+                for (key, value) in custom {
+                    match value {
+                        Scalar::String(s) if s.is_empty() || s.contains(['\n', '\r']) => {
+                            writeln!(w, "{key}: {}", serde_json::to_string(s)?)?
+                        }
+                        _ => writeln!(w, "{key}: {value}")?,
+                    }
+                }
+            }
+            Self::CustomFields { custom_fields } => {
+                for (key, field) in custom_fields {
+                    write!(w, "{key}: {}", field.type_name())?;
+                    if let Some(choices) = &field.choices {
+                        write!(w, " enum={}", serde_json::to_string(choices)?)?;
+                    }
+                    if let Some(min) = field.minimum {
+                        write!(w, " minimum={min}")?;
+                    }
+                    if let Some(max) = field.maximum {
+                        write!(w, " maximum={max}")?;
+                    }
+                    if let Some(description) = &field.description {
+                        write!(w, " — {description}")?;
+                    }
+                    writeln!(w)?;
+                }
+            }
             Self::Where {
                 source_pdf_path, ..
             } => writeln!(w, "{source_pdf_path}")?,
@@ -540,8 +598,16 @@ impl HumanRenderable for CommandOutput {
             } => {
                 writeln!(
                     w,
-                    "Repository: {}\n\n✓ configuration valid\n✓ {reference_count} references discovered\n{} {references_with_source_pdf} / {reference_count} references have source PDFs",
+                    "Repository: {}\n\n{}\n✓ {reference_count} references discovered\n{} {references_with_source_pdf} / {reference_count} references have source PDFs",
                     repository_root_path.display(),
+                    if diagnostics
+                        .iter()
+                        .any(|d| d.diagnostic_code == "invalid_custom_fields")
+                    {
+                        "! invalid custom field definitions"
+                    } else {
+                        "✓ configuration valid"
+                    },
                     if *error_count == 0 && *warning_count == 0 {
                         "✓"
                     } else {

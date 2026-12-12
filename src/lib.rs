@@ -1,4 +1,5 @@
 pub mod clean;
+pub mod custom;
 pub mod doctor;
 pub mod export;
 pub mod hash;

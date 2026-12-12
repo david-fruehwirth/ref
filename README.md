@@ -248,6 +248,7 @@ ref search attention --json |
 | `ref search`            | Search bibliographic metadata                          |
 | `ref last`              | Print recently added citation keys                     |
 | `ref show`              | Show one exact citation key                            |
+| `ref custom`            | Read and write project-specific properties              |
 | `ref where`             | Print the path to a reference’s source PDF             |
 | `ref open`              | Open a reference's source PDF                          |
 | `ref attach`            | Attach a PDF to an existing reference                  |
@@ -382,6 +383,83 @@ Show detailed metadata and PDF availability for one exact citation key:
 ```bash
 ref show Rocchio1971RelevanceFeedback
 ```
+
+### `ref custom`
+
+Track review progress or other project metadata without affecting citation keys,
+search, cleanup, imports or BibLaTeX export. Define optional fields in
+`.ref/config.yaml` alongside the existing settings. For example, add this block.
+
+```yaml
+custom_fields:
+  review-status:
+    type: string
+    enum: [unread, reading, reviewed]
+    description: Reading progress for this source.
+  evidence-score: {type: integer, minimum: 1, maximum: 5}
+  included: {type: boolean}
+```
+
+A field requires a `type`. Strings preserve the supplied argument, including an
+explicit empty string (`''`). Integers accept signed base-10 values in the signed
+64-bit range. Booleans accept only `true` or `false`. Each field may have a
+string `description` and an `enum` of distinct, correctly typed choices. A list
+of choices must be nonempty and string matching is case-sensitive. Only integers
+support inclusive `minimum` and `maximum` bounds, which also apply to enum members.
+
+```bash
+ref custom --list-fields
+ref custom Smith2024AttentionModels review-status reviewed
+ref custom Smith2024AttentionModels evidence-score 4
+ref custom Smith2024AttentionModels included false
+ref custom Smith2024AttentionModels cust-lab-batch 001 --lenient
+ref custom Smith2024AttentionModels cust-label 'batch one' --lenient
+ref custom --lenient Smith2024AttentionModels cust-note -- -draft
+ref custom Smith2024AttentionModels
+ref custom Smith2024AttentionModels included --json
+```
+
+Quote strings containing spaces and place `--` before an argument starting
+with `-`, including a negative integer. Writes require a declaration by default.
+Use `--lenient` only on writes to store an undeclared value as a string.
+Declared fields always enforce their type and constraints. For example, the
+first four assignments above produce these entries in the reference's `ref.yaml`.
+
+```yaml
+custom:
+  cust-lab-batch: '001'
+  evidence-score: 4
+  included: false
+  review-status: reviewed
+```
+
+Property keys must match `[a-z][a-z0-9]*(?:-[a-z0-9]+)*`. Built-in field names
+and their hyphenated equivalents, `custom` and `citation-key` are reserved.
+Quote YAML keys or strings that would otherwise be interpreted as another type.
+Omitting either map is equivalent to an empty map. The reference schema checks
+the static shape of `custom`. The CLI applies project constraints at runtime.
+
+- With only a citation key, `ref custom` lists properties in ascending key order,
+  one `key: value` per line. Multiline strings are escaped and empty strings
+  appear as `""`. Add a property key to print its raw value and one newline.
+- `--list-fields` lists declared keys in ascending order with types, constraints
+  and descriptions. Empty lists and successful plain writes print nothing.
+- `--json` returns typed values in the standard envelope. Single reads and writes
+  return `citation_key`, `property_key` and `value`. All-property reads return
+  `citation_key` and `custom`. Field discovery returns `custom_fields`.
+  `ref show <KEY> --json` includes `custom`, defaulting to `{}`.
+- Exit status is 0 for success, 1 for invalid data or a missing reference or
+  property, and 2 for invalid usage. Errors go to stderr with empty stdout.
+
+Manual edits take effect on the next command. Run `ref doctor` after changing
+definitions. Existing values keep their types and remain readable. A stored
+string `'4'` under a new integer declaration is an error even without
+`--strict`. Set the property again to store an integer. You can fix one field
+at a time. Removing a declaration keeps the stored value and allows any valid
+scalar on disk. Subsequent writes require `--lenient` or a new declaration.
+To remove a value, edit the reference's `custom` map directly.
+
+> Custom properties are project-defined. Future releases do not validate or guarantee compatibility with the meaning of your fields, their values, or scripts that depend on them. Changes to the supported custom-property format or validation rules may require updates to existing custom properties and will be described in release notes. The `cust-` prefix is permanently reserved for user-defined properties and will never be used for built-in fields.
 
 ### `ref where`
 
@@ -519,7 +597,7 @@ Do not maintain independent edits in generated `references.bib`; they are lost t
 
 ### `ref doctor`
 
-Check repository structure, citation keys, YAML/domain metadata, DOI syntax and duplicates, and source PDF status:
+Check repository structure, citation keys, YAML/domain metadata, custom field definitions and values, DOI syntax and duplicates, and source PDF status:
 
 ```bash
 ref doctor
@@ -662,6 +740,7 @@ The machine-readable companion is [`schema/ref.schema.json`](schema/ref.schema.j
 | `urldate` | string | real full `YYYY-MM-DD` access date | `2026-09-19` | `urldate` |
 | `tags` | string array | defaults to empty | `[methods]` | `keywords` |
 | `notes` | string | optional, multiline allowed | `Useful overview` | `note` |
+| `custom` | map | [Project properties](#ref-custom) with string, integer or boolean values | `{included: false}` | — |
 | `added_at` | string | application-managed UTC creation timestamp | `2026-09-19T12:00:00Z` | — |
 | `pdf_filename` | string | application-managed attachment name/path | `Example2026.pdf` | — |
 | `pdf_sha256` | string | 64 lowercase hex characters; requires `pdf_filename` | `0123…` | — |
