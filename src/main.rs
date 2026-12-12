@@ -111,6 +111,17 @@ enum Commands {
         /// Exact citation key to show
         key: String,
     },
+    /// Print the path to an existing source PDF without opening it
+    Where {
+        /// Exact citation key
+        key: String,
+        /// Print an absolute path (default)
+        #[arg(long, conflicts_with = "relative")]
+        absolute: bool,
+        /// Print a path relative to the current working directory
+        #[arg(long)]
+        relative: bool,
+    },
     /// Open a reference's source PDF in the system viewer
     #[command(
         long_about = "Open the PDF resolved from pdf_directories and the reference's pdf_filename in the operating system's default application. The command fails when the exact citation key does not exist or has no source PDF."
@@ -376,6 +387,20 @@ fn resolve_year(
     }
 }
 
+fn relative_path(path: &Path, base: &Path) -> Result<PathBuf> {
+    let mut prefix = PathBuf::new();
+    for ancestor in base.ancestors() {
+        if let Ok(rest) = path.strip_prefix(ancestor) {
+            return Ok(prefix.join(rest));
+        }
+        prefix.push("..");
+    }
+    bail!(
+        "cannot express PDF path relative to {}. Use --absolute",
+        base.display()
+    )
+}
+
 fn repo() -> Result<Repository> {
     Repository::discover(&env::current_dir()?)
 }
@@ -455,6 +480,7 @@ fn command_name(c: &Commands) -> &'static str {
         Commands::Last { .. } => "last",
         Commands::Search(_) => "search",
         Commands::Show { .. } => "show",
+        Commands::Where { .. } => "where",
         Commands::Open { .. } => "open",
         Commands::Attach { .. } => "attach",
         Commands::Hash { .. } => "hash",
@@ -503,15 +529,29 @@ fn execute(command: Commands, format: OutputFormat) -> Result<Execution> {
                 CommandOutput::Show(ReferenceOutput::from_stored(&r)),
             )
         }
-        Commands::Open { key } => {
-            let repo = repo()?;
+        Commands::Where { key, relative, .. } => {
             let key = CitationKey::new(key)?;
-            let r = repo.load_reference(&key)?;
-            let path = r
-                .pdf_path
-                .clone()
-                .context(format!("reference `{key}` has no PDF"))?;
-            launch::open_reference(&repo, &key, &SystemOpener)?;
+            let path = repo()?.source_pdf_path(&key)?;
+            let path = if relative {
+                relative_path(&path, &env::current_dir()?)?
+            } else {
+                path
+            };
+            let path = path.to_str().context("PDF path is not valid UTF-8")?;
+            if path.contains(['\n', '\r']) {
+                bail!("PDF path contains a line break");
+            }
+            Execution::success(
+                "where",
+                CommandOutput::Where {
+                    citation_key: key.to_string(),
+                    source_pdf_path: path.to_owned(),
+                },
+            )
+        }
+        Commands::Open { key } => {
+            let key = CitationKey::new(key)?;
+            let path = launch::open_reference(&repo()?, &key, &SystemOpener)?;
             Execution::success(
                 "open",
                 CommandOutput::Open {
@@ -1383,5 +1423,26 @@ mod add_tests {
     fn supplied_year_never_prompts() {
         let year = resolve_year(Some(1971), true, || bail!("unexpected prompt")).unwrap();
         assert_eq!(year, Some(1971));
+    }
+}
+
+#[cfg(test)]
+mod where_tests {
+    use super::*;
+
+    // Scenario: sibling directories and paths with spaces retain their components.
+    // Requirement: REQ-119
+    #[test]
+    fn relative_pdf_paths() {
+        let root = env::current_dir().unwrap();
+        let pdf = root.join("my papers/Foo123.pdf");
+        assert_eq!(
+            relative_path(&pdf, &root).unwrap(),
+            Path::new("my papers/Foo123.pdf")
+        );
+        assert_eq!(
+            relative_path(&pdf, &root.join("draft/chapter")).unwrap(),
+            Path::new("../../my papers/Foo123.pdf")
+        );
     }
 }

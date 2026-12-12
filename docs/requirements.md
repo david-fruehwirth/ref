@@ -62,7 +62,7 @@ exists but is not a directory shall fail with an actionable diagnostic.
 PDF lookup shall check each configured directory in list order for a relative
 `pdf_filename`, then fall back to that filename relative to `.ref`. An absolute
 `pdf_filename` shall bypass configured directories and be checked directly. The
-first readable, non-empty regular file wins. `open`, `doctor`, `show`, `list
+first readable, non-empty regular file wins. `where`, `open`, `doctor`, `show`, `list
 --pdf`, and `list --no-pdf` shall all use this shared resolution.
 
 ### REQ-091: PDF hashing configuration
@@ -304,6 +304,22 @@ through the common output interface.
 including whether a PDF is present, and shall fail for a missing key.
 
 ## Open and edit
+
+### REQ-119: Source PDF location
+
+`ref where <KEY>` shall resolve an exact citation key using the same source PDF
+rules as `ref open`, without launching a viewer or changing the repository.
+It shall return 0 and print only the path and one newline. The default and
+`--absolute` shall use an absolute path. `--relative` shall resolve from the
+caller's working directory. JSON success shall include `citation_key` and
+`source_pdf_path` in the standard result envelope.
+
+### REQ-120: Source PDF location failures
+
+Invalid or unknown keys, unavailable PDFs and paths that cannot be represented
+in the requested form as one UTF-8 line shall return 1. Invalid usage, including
+combining `--relative` and `--absolute`, shall return 2. In human mode failures
+shall leave stdout empty and report the error on stderr.
 
 ### REQ-024: Opening source PDFs
 
