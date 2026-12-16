@@ -3,6 +3,7 @@ name = "ref"
 version = "0.1.4"
 edition = "2024"
 description = "A Git-like, filesystem-native reference manager"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"

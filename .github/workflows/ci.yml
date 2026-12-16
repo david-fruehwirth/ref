@@ -5,6 +5,9 @@ on:
   pull_request:
 
 jobs:
+  notices:
+    uses: ./.github/workflows/third-party-notices.yml
+
   test:
     runs-on: ubuntu-latest
     steps:
