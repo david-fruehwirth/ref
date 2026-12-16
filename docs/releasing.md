@@ -11,3 +11,8 @@ The existing release workflow then builds from the tag and publishes the GitHub
 release and Homebrew update. The selected branch must allow the workflow token
 to push directly. If publishing fails after the tag is pushed, rerun the failed
 jobs rather than starting another version bump.
+
+Each release archive includes `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+CI and the release workflow generate the notices from `Cargo.lock` for the
+supported macOS and Linux targets. The Homebrew formula installs both files
+in the package's shared data directory.
