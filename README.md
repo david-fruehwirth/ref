@@ -1,6 +1,6 @@
 # ref
 
-`ref` lets you manage the sources you cite from your terminal. It keeps your references in plain YAML files in your project's `.ref` folder, with an optional PDF for each entry. You can edit the files by hand, track changes in Git, and run `ref export` to generate a BibLaTeX bibliography.
+A source’s PDF might be in Downloads, its bibliography entry in a `.bib` file, and your notes somewhere else. `ref` lets you keep them together in your writing project and manage them from the terminal. References and notes live in plain YAML files in `.ref`, along with any PDFs you attach. You can track changes in Git and run `ref export` to generate a BibLaTeX bibliography.
 
 ## Installation
 
