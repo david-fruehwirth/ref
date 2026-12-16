@@ -1,6 +1,6 @@
 # ref
 
-`ref` is a command-line reference manager for scientific writing. It stores each reference as a readable YAML file with one optional PDF in your project's `.ref` directory. Review metadata changes in Git and generate BibLaTeX when you build your paper.
+`ref` lets you manage the sources you cite from your terminal. It keeps your references in plain YAML files in your project's `.ref` folder, with an optional PDF for each entry. You can edit the files by hand, track changes in Git, and run `ref export` to generate a BibLaTeX bibliography.
 
 ## Installation
 
