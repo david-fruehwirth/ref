@@ -18,7 +18,13 @@ permissions:
   contents: read
 
 jobs:
+  notices:
+    uses: ./.github/workflows/third-party-notices.yml
+    with:
+      source_ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
   build:
+    needs: notices
     name: Build ${{ matrix.target }}
 
     strategy:
@@ -60,15 +66,19 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      - name: Download third-party notices
+        uses: actions/download-artifact@v5
+        with:
+          name: third-party-notices
+          path: package
+
       - name: Package
         shell: bash
         run: |
           ARCHIVE="ref-${RELEASE_TAG}-${{ matrix.target }}.tar.gz"
 
-          mkdir package
-          cp target/release/ref package/ref
-
-          tar -C package -czf "$ARCHIVE" ref
+          cp target/release/ref LICENSE package/
+          tar -C package -czf "$ARCHIVE" ref LICENSE THIRD-PARTY-NOTICES.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -86,6 +96,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with:
+          pattern: ref-*
           path: artifacts
           merge-multiple: true
 
@@ -103,15 +114,6 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --verify-tag \
             --generate-notes
-
-      - name: Generate Changelog
-        run: |
-          BODY='{"bump": "patch"}'
-          SIGNATURE="sha256=$(echo -n "$BODY" | openssl dgst -sha256 -hmac "${{ secrets.AUTOCHANGELOG_SECRET }}" | cut -d' ' -f2)"
-          curl -X POST "${{ secrets.AUTOCHANGELOG_WEBHOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            -H "X-Webhook-Signature: $SIGNATURE" \
-            -d "$BODY"
 
       - name: Checkout Homebrew tap
         uses: actions/checkout@v4
@@ -155,6 +157,7 @@ jobs:
 
             def install
               bin.install "ref"
+              pkgshare.install "LICENSE", "THIRD-PARTY-NOTICES.txt"
             end
 
             test do

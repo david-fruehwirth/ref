@@ -1,0 +1,50 @@
+name: Third-party notices
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Git ref to scan (defaults to the calling workflow's checkout)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-about
+        run: |
+          cd "$RUNNER_TEMP"
+          version=0.9.3
+          archive="cargo-about-$version-x86_64-unknown-linux-musl"
+          curl --fail --silent --show-error --location \
+            --output "$archive.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$archive.tar.gz"
+          printf '%s  %s\n' \
+            '3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4' \
+            "$archive.tar.gz" | sha256sum --check
+          tar -xzf "$archive.tar.gz" "$archive/cargo-about"
+          printf '%s\n' "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+
+      - name: Generate third-party notices
+        run: |
+          cargo about generate --locked --fail \
+            --output-file THIRD-PARTY-NOTICES.txt \
+            .github/third-party-notices.hbs
+          grep -q '^-' THIRD-PARTY-NOTICES.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-notices
+          path: THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
